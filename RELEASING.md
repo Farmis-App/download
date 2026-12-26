@@ -86,7 +86,7 @@ What happens:
 
 1. Sanity checks (gh auth, files present, tag not already used, release signing configured)
 2. Bumps `versionName` in `farmis-all/app.json`, `package.json`, `android/app/build.gradle`
-3. Increments `versionCode` by 1 in `build.gradle`
+3. Sets `versionCode` from the version (`1.7.1` → `10701`) in `build.gradle` and `app.json`, so `expo prebuild` cannot reset it
 4. Runs `./gradlew assembleRelease bundleRelease` to produce both an APK and an AAB
 5. Uploads the APK to GitHub as `vX.Y.Z` on `Farmis-App/download`, renamed to `farmis.apk`
 6. Updates `index.html` (version label + APK size)

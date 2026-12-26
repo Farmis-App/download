@@ -12,7 +12,7 @@
 # Performs, in order:
 #   1. Sanity checks (gh auth, paths, tag uniqueness, release signing configured)
 #   2. Bumps versionName in farmis-all/app.json, package.json, android build.gradle
-#   3. Increments android versionCode
+#   3. Derives android versionCode from the version (1.7.1 → 10701)
 #   4. Builds APK (for Uptodown / direct download) and AAB (for Play) via gradlew
 #   5. Uploads APK as v<version> release on Farmis-App/download
 #   6. Updates index.html (version label + APK size)
@@ -103,7 +103,19 @@ fi
 
 # --- Bump versions ---
 CURRENT_VERSION_CODE=$(grep -E '^\s*versionCode\s+[0-9]+' "$ANDROID_DIR/app/build.gradle" | awk '{print $2}' | head -1)
-NEW_VERSION_CODE=$((CURRENT_VERSION_CODE + 1))
+# Derived from the version rather than "current + 1": `expo prebuild` regenerates
+# android/ and used to reset the counter to 1, and Android refuses to install an
+# update whose code is lower than the installed one.
+IFS=. read -r V_MAJOR V_MINOR V_PATCH <<< "$VERSION"
+if (( 10#$V_MINOR > 99 || 10#$V_PATCH > 99 )); then
+  echo "Error: minor and patch must be 99 or lower to derive a versionCode" >&2
+  exit 1
+fi
+NEW_VERSION_CODE=$(( 10#$V_MAJOR * 10000 + 10#$V_MINOR * 100 + 10#$V_PATCH ))
+if (( NEW_VERSION_CODE < CURRENT_VERSION_CODE )); then
+  echo "Error: versionCode would drop from $CURRENT_VERSION_CODE to $NEW_VERSION_CODE" >&2
+  exit 1
+fi
 
 echo "→ Bumping versionName → $VERSION, versionCode $CURRENT_VERSION_CODE → $NEW_VERSION_CODE"
 
@@ -116,13 +128,15 @@ APP_INFO="$APP_REPO/app/settings/app-info.tsx"
 [[ -f "$APP_INFO" ]] && sed -i '' -E "s/(const APP_VERSION = ')[^']+(';)/\1$VERSION\2/" "$APP_INFO"
 
 # app.json + package.json (JSON-safe edits via python)
-python3 - "$APP_REPO/app.json" "$VERSION" <<'PYEOF'
+python3 - "$APP_REPO/app.json" "$VERSION" "$NEW_VERSION_CODE" <<'PYEOF'
 import json, sys
-path, version = sys.argv[1], sys.argv[2]
+path, version, version_code = sys.argv[1], sys.argv[2], int(sys.argv[3])
 with open(path) as f:
     data = json.load(f)
 if isinstance(data.get("expo"), dict):
     data["expo"]["version"] = version
+    # Kept here too so `expo prebuild` writes the right code into build.gradle.
+    data["expo"].setdefault("android", {})["versionCode"] = version_code
 elif "version" in data:
     data["version"] = version
 else:
@@ -223,7 +237,7 @@ Next steps for store distribution:
 Commit & push the version bumps and landing page changes:
 
   # app repo
-  git -C "$APP_REPO" add app.json package.json android/app/build.gradle app/settings/app-info.tsx
+  git -C "$APP_REPO" add app.json package.json app/settings/app-info.tsx
   git -C "$APP_REPO" commit -m "chore: bump to v$VERSION"
   git -C "$APP_REPO" push
 
