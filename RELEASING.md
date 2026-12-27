@@ -94,12 +94,29 @@ What happens:
 
 The script intentionally does **not** auto-commit, auto-push, or auto-upload to Play / Uptodown.
 
+## Share a test build
+
+To try a branch on a real phone without releasing it:
+
+```bash
+git -C ../farmis-all switch <branch>
+(cd ../farmis-all && npm ci)
+./scripts/release-apk.sh --test
+```
+
+This regenerates `farmis-all/android/` from the branch, builds the APK with your release key, and shares it as a GitHub **pre-release** with a direct link for the phone. The public download button, `index.html`, version numbers and Play bundle do not change. `EXPO_PUBLIC_*` settings can be given for one build, for example `EXPO_PUBLIC_RADIO_LOG=1 ./scripts/release-apk.sh --test`.
+
+The `android/` folder you had before is kept once at `../farmis-android-backup`. The pre-release is visible on the repo's releases page, so delete it when testing is finished; the script prints the command.
+
+Before the next real release, switch `farmis-all` back, run `npm ci`, and regenerate `android/` with `npx expo prebuild -p android --clean` (copy `android/local.properties` first and put it back).
+
 ## Options
 
 | Flag | Effect |
 |---|---|
 | `--notes "..."` | Inline release notes (default: auto-generated) |
 | `--notes-file path` | Read release notes from a file |
+| `--test` | Share a test build instead of releasing (see above) |
 | `--skip-build` | Skip the gradle build and use the existing `app-release.apk` / `.aab` |
 | `-h`, `--help` | Show usage |
 

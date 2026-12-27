@@ -3,11 +3,15 @@
 #
 # Usage:
 #   scripts/release-apk.sh <version> [--notes "..."] [--notes-file path] [--skip-build]
+#   scripts/release-apk.sh --test    [--notes "..."] [--notes-file path] [--skip-build]
 #
 #   <version>     Semantic version, no leading "v" (e.g. 1.0.3)
 #   --notes       Inline release notes (default: auto-generated)
 #   --notes-file  Read release notes from a file
 #   --skip-build  Skip gradle build (use existing app-release.apk + .aab)
+#   --test        Build whatever branch farmis-all is on and share it as a GitHub
+#                 pre-release. The public download, index.html, version numbers
+#                 and Play bundle are left alone.
 #
 # Performs, in order:
 #   1. Sanity checks (gh auth, paths, tag uniqueness, release signing configured)
@@ -31,14 +35,22 @@ AAB_OUT="$ANDROID_DIR/app/build/outputs/bundle/release/app-release.aab"
 INDEX="$LANDING_REPO/index.html"
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's|^# \{0,1\}||'
+  sed -n '2,16p' "$0" | sed 's|^# \{0,1\}||'
   exit "${1:-1}"
 }
 
 [[ $# -lt 1 ]] && usage
 case "$1" in -h|--help) usage 0 ;; esac
 
-VERSION="$1"; shift
+TEST_BUILD=0
+if [[ "$1" == "--test" ]]; then
+  TEST_BUILD=1
+  [[ -f "$APP_REPO/app.json" ]] || { echo "Error: $APP_REPO/app.json not found" >&2; exit 1; }
+  VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["expo"]["version"])' "$APP_REPO/app.json")"
+else
+  VERSION="$1"
+fi
+shift
 SKIP_BUILD=0
 NOTES=""
 
@@ -58,6 +70,13 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 TAG="v$VERSION"
+[[ $TEST_BUILD -eq 1 ]] && TAG="v$VERSION-test.$(date +%Y%m%d-%H%M)"
+
+if [[ -z "$NOTES" && $TEST_BUILD -eq 1 ]]; then
+  NOTES="Test build for FARMIS testers only. Please do not share it.
+
+Built from $(git -C "$APP_REPO" rev-parse --abbrev-ref HEAD) at $(git -C "$APP_REPO" rev-parse --short HEAD)."
+fi
 
 if [[ -z "$NOTES" ]]; then
   NOTES="FARMIS $TAG — Android APK release.
@@ -74,7 +93,7 @@ gh auth status >/dev/null 2>&1 || { echo "Error: gh not authenticated" >&2; exit
 
 [[ -f "$APP_REPO/app.json" ]]   || { echo "Error: $APP_REPO/app.json not found" >&2; exit 1; }
 [[ -f "$APP_REPO/package.json" ]] || { echo "Error: $APP_REPO/package.json not found" >&2; exit 1; }
-[[ -f "$ANDROID_DIR/app/build.gradle" ]] || { echo "Error: $ANDROID_DIR/app/build.gradle not found" >&2; exit 1; }
+[[ $TEST_BUILD -eq 1 || -f "$ANDROID_DIR/app/build.gradle" ]] || { echo "Error: $ANDROID_DIR/app/build.gradle not found" >&2; exit 1; }
 [[ -f "$INDEX" ]] || { echo "Error: $INDEX not found" >&2; exit 1; }
 
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
@@ -99,6 +118,67 @@ if [[ $SIGNING_OK -eq 0 ]]; then
   echo "  Set FARMIS_UPLOAD_STORE_FILE (and the matching password/alias/key vars)" >&2
   echo "  in $GRADLE_PROPS or your shell env. See RELEASING.md → 'One-time signing setup'." >&2
   exit 1
+fi
+
+# Metro gets a fresh TMPDIR per build: the RN gradle plugin hardcodes --reset-cache,
+# which races with concurrent writes on Node 22+ in the shared OS tmp metro-cache.
+# SENTRY_DISABLE_AUTO_UPLOAD=true skips source-map upload (no auth token configured).
+# To enable Sentry uploads, set SENTRY_AUTH_TOKEN in your env and unset this var.
+run_gradle() {
+  BUILD_TMPDIR="$(mktemp -d -t farmis-build-XXXXXX)"
+  trap 'rm -rf "$BUILD_TMPDIR"' EXIT
+  ( cd "$ANDROID_DIR" && env TMPDIR="$BUILD_TMPDIR" SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "$@" )
+}
+
+# --- Test build: pre-release only, then stop ---
+if [[ $TEST_BUILD -eq 1 ]]; then
+  if [[ $SKIP_BUILD -eq 0 ]]; then
+    # android/ is generated, so rebuild it from this branch's app.json. Otherwise
+    # new native features (such as background audio) are missing from the APK.
+    BACKUP="$( cd "$APP_REPO/.." && pwd )/farmis-android-backup"
+    echo "→ Regenerating android/ for branch $(git -C "$APP_REPO" rev-parse --abbrev-ref HEAD)"
+    PREVIOUS=""
+    if [[ -d "$ANDROID_DIR" ]]; then
+      PREVIOUS="$BACKUP"
+      # Keep the first copy: it is the one that built your last public release.
+      [[ -e "$BACKUP" ]] && PREVIOUS="$(mktemp -d -t farmis-android-XXXXXX)/android"
+      mv "$ANDROID_DIR" "$PREVIOUS"
+    fi
+    if ! ( cd "$APP_REPO" && CI=1 npx expo prebuild --platform android --no-install ); then
+      echo "Error: expo prebuild failed; restoring the previous android/ folder" >&2
+      rm -rf "$ANDROID_DIR"
+      [[ -n "$PREVIOUS" ]] && mv "$PREVIOUS" "$ANDROID_DIR"
+      exit 1
+    fi
+    # Tells Gradle where the Android SDK is; prebuild does not create it.
+    [[ -n "$PREVIOUS" && -f "$PREVIOUS/local.properties" ]] && cp "$PREVIOUS/local.properties" "$ANDROID_DIR/"
+    echo "→ Building test APK (gradlew assembleRelease) — can take several minutes..."
+    run_gradle assembleRelease
+  fi
+  [[ -f "$APK_OUT" ]] || { echo "Error: $APK_OUT not found" >&2; exit 1; }
+
+  TEST_APK="/tmp/farmis-test.apk"
+  cp "$APK_OUT" "$TEST_APK"
+  echo "→ Creating pre-release $TAG on $REPO"
+  gh release create "$TAG" "$TEST_APK" \
+    --repo "$REPO" \
+    --title "FARMIS $TAG (test build)" \
+    --notes "$NOTES" \
+    --prerelease
+
+  cat <<EOF
+
+✓ Test build $TAG shared. The public download still serves the last real release.
+  Open this on the phone:
+  https://github.com/$REPO/releases/download/$TAG/farmis-test.apk
+
+  Or install over USB:
+  adb install -r $TEST_APK
+
+  Remove it when testing is finished:
+  gh release delete $TAG --repo $REPO --cleanup-tag
+EOF
+  exit 0
 fi
 
 # --- Bump versions ---
@@ -158,16 +238,9 @@ with open(path, "w") as f:
 PYEOF
 
 # --- Build APK + AAB ---
-# SENTRY_DISABLE_AUTO_UPLOAD=true skips source-map upload (no auth token configured).
-# To enable Sentry uploads, set SENTRY_AUTH_TOKEN in your env and unset this var.
-# TMPDIR override isolates Metro's FileStore cache to a fresh dir per build.
-# The RN gradle plugin hardcodes --reset-cache, which races with concurrent
-# writes on Node 22+ and fails with ENOTEMPTY in the shared OS tmp metro-cache.
 if [[ $SKIP_BUILD -eq 0 ]]; then
   echo "→ Building release APK + AAB (gradlew assembleRelease bundleRelease) — can take several minutes..."
-  BUILD_TMPDIR="$(mktemp -d -t farmis-build-XXXXXX)"
-  trap 'rm -rf "$BUILD_TMPDIR"' EXIT
-  ( cd "$ANDROID_DIR" && env TMPDIR="$BUILD_TMPDIR" SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew assembleRelease bundleRelease )
+  run_gradle assembleRelease bundleRelease
 else
   echo "→ Skipping build (--skip-build); using existing artifacts"
 fi
