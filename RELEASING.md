@@ -108,6 +108,8 @@ This regenerates `farmis-all/android/` from the branch, builds the APK with your
 
 The `android/` folder you had before is kept once at `../farmis-android-backup`. The pre-release is visible on the repo's releases page, so delete it when testing is finished; the script prints the command.
 
+If a build fails part-way, fix the cause and run the same command with `--resume` added. It keeps `android/` and only runs the steps that had not finished.
+
 Before the next real release, switch `farmis-all` back, run `npm ci`, and regenerate `android/` with `npx expo prebuild -p android --clean` (copy `android/local.properties` first and put it back).
 
 ## Options
@@ -117,6 +119,7 @@ Before the next real release, switch `farmis-all` back, run `npm ci`, and regene
 | `--notes "..."` | Inline release notes (default: auto-generated) |
 | `--notes-file path` | Read release notes from a file |
 | `--test` | Share a test build instead of releasing (see above) |
+| `--resume` | With `--test`, carry on after a failed build |
 | `--skip-build` | Skip the gradle build and use the existing `app-release.apk` / `.aab` |
 | `-h`, `--help` | Show usage |
 

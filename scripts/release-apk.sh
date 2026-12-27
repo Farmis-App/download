@@ -12,6 +12,8 @@
 #   --test        Build whatever branch farmis-all is on and share it as a GitHub
 #                 pre-release. The public download, index.html, version numbers
 #                 and Play bundle are left alone.
+#   --resume      With --test: carry on after a failed build. Keeps android/ as it
+#                 is, so Gradle only runs the steps that had not finished.
 #
 # Performs, in order:
 #   1. Sanity checks (gh auth, paths, tag uniqueness, release signing configured)
@@ -35,7 +37,7 @@ AAB_OUT="$ANDROID_DIR/app/build/outputs/bundle/release/app-release.aab"
 INDEX="$LANDING_REPO/index.html"
 
 usage() {
-  sed -n '2,16p' "$0" | sed 's|^# \{0,1\}||'
+  sed -n '2,18p' "$0" | sed 's|^# \{0,1\}||'
   exit "${1:-1}"
 }
 
@@ -52,6 +54,7 @@ else
 fi
 shift
 SKIP_BUILD=0
+RESUME=0
 NOTES=""
 
 while [[ $# -gt 0 ]]; do
@@ -59,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --notes)       NOTES="$2"; shift 2 ;;
     --notes-file)  NOTES="$(cat "$2")"; shift 2 ;;
     --skip-build)  SKIP_BUILD=1; shift ;;
+    --resume)      RESUME=1; shift ;;
     -h|--help)     usage 0 ;;
     *) echo "Unknown arg: $1" >&2; usage ;;
   esac
@@ -66,6 +70,11 @@ done
 
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Error: version must be semver like 1.0.2 (no leading v)" >&2
+  exit 1
+fi
+
+if [[ $RESUME -eq 1 ]] && [[ $TEST_BUILD -eq 0 || ! -x "$ANDROID_DIR/gradlew" ]]; then
+  echo "Error: --resume needs --test and an android/ folder from an earlier test build" >&2
   exit 1
 fi
 
@@ -124,15 +133,18 @@ fi
 # which races with concurrent writes on Node 22+ in the shared OS tmp metro-cache.
 # SENTRY_DISABLE_AUTO_UPLOAD=true skips source-map upload (no auth token configured).
 # To enable Sentry uploads, set SENTRY_AUTH_TOKEN in your env and unset this var.
+# The template gives Gradle 2 GB, which is not enough to shrink the app with R8.
+# Set FARMIS_GRADLE_MEMORY (such as 3g or 6g) to change it.
 run_gradle() {
   BUILD_TMPDIR="$(mktemp -d -t farmis-build-XXXXXX)"
   trap 'rm -rf "$BUILD_TMPDIR"' EXIT
-  ( cd "$ANDROID_DIR" && env TMPDIR="$BUILD_TMPDIR" SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "$@" )
+  ( cd "$ANDROID_DIR" && env TMPDIR="$BUILD_TMPDIR" SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "$@" \
+    "-Dorg.gradle.jvmargs=-Xmx${FARMIS_GRADLE_MEMORY:-4g} -XX:MaxMetaspaceSize=1g" )
 }
 
 # --- Test build: pre-release only, then stop ---
 if [[ $TEST_BUILD -eq 1 ]]; then
-  if [[ $SKIP_BUILD -eq 0 ]]; then
+  if [[ $SKIP_BUILD -eq 0 && $RESUME -eq 0 ]]; then
     # android/ is generated, so rebuild it from this branch's app.json. Otherwise
     # new native features (such as background audio) are missing from the APK.
     BACKUP="$( cd "$APP_REPO/.." && pwd )/farmis-android-backup"
@@ -152,8 +164,13 @@ if [[ $TEST_BUILD -eq 1 ]]; then
     fi
     # Tells Gradle where the Android SDK is; prebuild does not create it.
     [[ -n "$PREVIOUS" && -f "$PREVIOUS/local.properties" ]] && cp "$PREVIOUS/local.properties" "$ANDROID_DIR/"
-    echo "→ Building test APK (gradlew assembleRelease) — can take several minutes..."
-    run_gradle assembleRelease
+  fi
+  if [[ $SKIP_BUILD -eq 0 ]]; then
+    echo "→ Building test APK (gradlew assembleRelease) — the first build can take 40 minutes or more..."
+    run_gradle assembleRelease || {
+      echo "Error: the build failed. Once it is fixed, add --resume to carry on from here." >&2
+      exit 1
+    }
   fi
   [[ -f "$APK_OUT" ]] || { echo "Error: $APK_OUT not found" >&2; exit 1; }
 
