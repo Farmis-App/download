@@ -104,7 +104,7 @@ git -C ../farmis-all switch <branch>
 ./scripts/release-apk.sh --test
 ```
 
-This regenerates `farmis-all/android/` from the branch, builds the APK with your release key, and shares it as a GitHub **pre-release** with a direct link for the phone. The public download button, `index.html`, version numbers and Play bundle do not change. `EXPO_PUBLIC_*` settings can be given for one build, for example `EXPO_PUBLIC_RADIO_LOG=1 ./scripts/release-apk.sh --test`.
+This regenerates `farmis-all/android/` from the branch, builds the APK with your release key, and shares it as a GitHub **pre-release** with a direct link for the phone. The public download button, `index.html`, version numbers and Play bundle do not change. `EXPO_PUBLIC_*` settings can be given for one build by putting them before the command.
 
 The `android/` folder you had before is kept once at `../farmis-android-backup`. The pre-release is visible on the repo's releases page, so delete it when testing is finished; the script prints the command.
 
@@ -152,7 +152,7 @@ After the script publishes the GitHub release:
 1. Open the app in [Play Console](https://play.google.com/console).
 2. **Release → Production → Create new release** (or use an internal/closed testing track first).
 3. Upload `app-release.aab` from the path printed by the script.
-4. Paste release notes (the same text used for the GitHub release works).
+4. Paste release notes. Play allows 500 characters, so keep `release-notes-X.Y.Z.md` within that and use the same text everywhere.
 5. Save → Review → Start rollout.
 
 ## Uptodown submission
